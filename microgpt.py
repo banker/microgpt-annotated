@@ -41,15 +41,16 @@ vocab_size = len(uchars) + 1
 
 print(f"vocab size: {vocab_size}")
 
-# Now we'll create the Autograd to recursively apply a chain rule
-# through the computation graph
+# The Value class allows us to implement backpropagation.
+# Each Value stores a scalar value (here, "data") as well as the machinery
+# for building a computation graph and computing derivitaves.
 class Value:
     # Optimize for memory usage
     __slots__ = ('data', 'grad', '_children', '_local_grads') 
 
     def __init__(self, data, children=(), local_grads=()):
         self.data = data    # The scalar value of this node
-        self.grad = 0       # The derivative of the loss w/r/t this node
+        self.grad = 0       # The derivative of the loss w/r/t this node, also known as a "grad" or "gradient"
         self._children = children  # Children of this node in the computation graph
         self._local_grads = local_grads  # local derivative of this node w/r/t its children
 
@@ -95,30 +96,29 @@ class Value:
         return other * self**-1
 
     def backward(self):
-        topo = []
+        topology = []
         visited = set()
 
-        def build_topo(v):
+        def build_topology(v):
             if v not in visited:
                 visited.add(v)
                 for child in v._children:
-                    build_topo(child)
-                topo.append(v)
+                    build_topology(child)
+                topology.append(v)
 
-        build_topo(self)
+        build_topology(self)
         self.grad = 1
-        for v in reversed(topo):
+        for v in reversed(topology):
             for child, local_grad in zip(v._children, v._local_grads):
                 child.grad += local_grad * v.grad
-
 
 # Initialize the model's hyperparameters.
 # These first three hyperparameters are tunable. They effectively determine the size
 # of the model.
-n_layer = 1         # Number of transformer neural network layers
-n_embd = 16         # Width of the network
-n_head = 4          # Number of attention heads (must divide n_embd evenly)
-head_dim = n_embd // n_head     # This is the number of dimensions of each head
+number_of_layers = 1         # Number of transformer neural network layers
+n_embd = 16                  # Width of the network
+number_of_heads = 4          # Number of attention heads (must divide n_embd evenly)
+head_dim = n_embd // number_of_heads     # This is the number of dimensions of each head
 
 # Since the longest name in our training set is 15 characters, we need a context length
 # that's at least as long. So, we're setting it to 16.
@@ -153,7 +153,7 @@ state_dict = {'wte':     matrix(vocab_size, n_embd),        # 27 x 16 = 432 knob
 # 'attn_wo': The matrix that mixes the 4 heads' outputs back together
 # 'mlp_fc1': Expands from 16 to 64
 # 'mlp_fc2': Squeezes back from 64 to 16
-for i in range(n_layer):
+for i in range(number_of_layers):
     state_dict[f'layer{i}.attn_wq'] = matrix(n_embd, n_embd)     # 16 in, 16 out (256 knobs)
     state_dict[f'layer{i}.attn_wk'] = matrix(n_embd, n_embd)     # 16 in, 16 out (256 knobs)
     state_dict[f'layer{i}.attn_wv'] = matrix(n_embd, n_embd)     # 16 in, 16 out (256 knobs)
@@ -161,12 +161,12 @@ for i in range(n_layer):
     state_dict[f'layer{i}.mlp_fc1'] = matrix(4 * n_embd, n_embd) # 16 in, 64 out (1024 knobs)
     state_dict[f'layer{i}.mlp_fc2'] = matrix(n_embd, 4 * n_embd) # 64 in, 16 out (1024 knobs)
 
-# Total number of knobs (i.e., trainable Values in the model) = 4,192
-# Obviously, if we change the hyperparameter values above, we change the number of knobs
+# Total number of knobs (i.e., trainable Values in the model) is 4,192
+# If we change the hyperparameter values above, we change the number of knobs
 
 # Next, we're going to create a list of all of the Value objects from all of the matrices
-# in order. When we train the model, we'll transform each value here in the same way.
-# Since each transformation is the same, it's easiest if we have a way to loop over all values.
+# When we train the model, we'll transform each value here using the same rule.
+# Since we're always applying the same transformation rule, it's easiest if we have a way to loop over all values.
 # Note that values are references, so changing them immediately changes the contents of the
 # matrices that make up the neural network.
 params = [p for mat in state_dict.values() for row in mat for p in row]
@@ -193,7 +193,7 @@ def dot_product(a, b):
         total = total + a[i] * b[i]
     return total
 
-# A function that takes the dot product of the input vector with each row vector in the weights matrix.
+# A function that takes an input vector and a weights matrix.
 # Returns a new vector containing one dot product per row in 'weights'.
 # Example:
 #
@@ -266,4 +266,177 @@ def rmsnorm(vector):
     scale_factor = (mean_square + 1e-5) ** -0.5
     return [element * scale_factor for element in vector]
 
-def gpt(token_id, pos_id, keys, values)
+def gpt(token_id, pos_id, keys, values):
+    token_embedding = state_dict['wte'][token_id]
+    position_embedding = state_dict['wpe'][pos_id]
+
+    joint_embedding = [t + p for t, p in zip(token_embedding, position_embedding)]
+    embedding = rmsnorm(joint_embedding)
+
+    for layer_index in range(number_of_layers):
+        # Multi-head attention block
+        residual_embedding = embedding # Keep a reference to the original embedding
+        embedding = rmsnorm(embedding) # Create a new, normalized version of the embedding
+
+        query_vector = linear(embedding, state_dict[f'layer{layer_index}.attn_wq'])
+        key_vector   = linear(embedding, state_dict[f'layer{layer_index}.attn_wk'])
+        value_vector = linear(embedding, state_dict[f'layer{layer_index}.attn_wv'])
+
+        # Append the key and value vectors to their corresponding caches (i.e., the key value cache)
+        keys[layer_index].append(key_vector)
+        values[layer_index].append(value_vector)
+
+        all_attn_head_output = []
+
+        for head_index in range(number_of_heads):
+            head_start = head_index * head_dim
+            head_query = query_vector[head_start:head_start+head_dim]
+            head_keys = [key_vec[head_start:head_start+head_dim] for key_vec in keys[layer_index]]
+            head_values = [value_vec[head_start:head_start+head_dim] for value_vec in values[layer_index]]
+            attn_logits = [dot_product(head_query, head_key) / head_dim ** 0.5 for head_key in head_keys]
+            attn_weights = softmax(attn_logits)
+            head_output = [
+                sum(attn_weights[position] * head_values[position][dimension]
+                    for position in range(len(head_values)))
+                for dimension in range(head_dim)
+            ]
+            all_attn_head_output.extend(head_output)
+        embedding = linear(all_attn_head_output, state_dict[f'layer{layer_index}.attn_wo'])
+        embedding = [a + b for a, b in zip(embedding, residual_embedding)]
+
+        # MLP block
+        residual_embedding = embedding
+        embedding = rmsnorm(embedding)
+
+        # Expand 16 -> 64 and apply ReLU
+        embedding = linear(embedding, state_dict[f'layer{layer_index}.mlp_fc1'])
+        embedding = [element.relu() for element in embedding]
+
+        # Squeeze 64 -> 16
+        embedding = linear(embedding, state_dict[f'layer{layer_index}.mlp_fc2'])
+        embedding = [a + b for a, b in zip(embedding, residual_embedding)]
+
+    scores = linear(embedding, state_dict['lm_head'])
+    return scores
+
+# Generate one name, one letter at a time.
+#
+# Start with BOS, ask the model for the next letter, then feed that letter
+# back in to get the one after it. Stop when the model picks BOS again,
+# which means "end of name".
+#
+# Training also runs the model one token at a time, but there the next token
+# always comes from a real name. Here, it's whatever the model just picked.
+# There's no correct answer to compare with, so there's no loss.
+def generate(temperature=0.5):
+    # Initialize the key value cache
+    keys, values = [[] for _ in range(number_of_layers)], [[] for _ in range(number_of_layers)]
+
+    # Start at the "beginning of sequence" token
+    token_id = BOS
+    sample = []
+    for pos_id in range(context_length):
+        scores = gpt(token_id, pos_id, keys, values)
+        probs = softmax([score / temperature for score in scores])
+        token_id = random.choices(range(vocab_size), weights=[p.data for p in probs])[0]
+        if token_id == BOS:
+            break
+        sample.append(uchars[token_id])
+    return ''.join(sample)
+
+# A helper function to generate a list of names.
+# We'll use this to view how training is going, as well as during
+# the final inference.
+def generate_names(num_names, temperature=0.5):
+    return [generate(temperature) for _ in range(num_names)]
+
+# Initialize the Adam optimizer, which will be used to update
+# the model's weights after the backward pass.
+learning_rate, beta1, beta2, eps_adam = 0.01, 0.85, 0.99, 1e-8
+m = [0.0] * len(params) # first moment buffer
+v = [0.0] * len(params) # second moment buffer
+
+# Next, train the model.
+
+# The number of steps is the number of times we'll update the weights of the model.
+# In this case, each weight update means calculating the average loss
+# on predictions for the tokens in each name.
+num_steps = 1000
+for step in range(num_steps):
+    # Generate and print some sample names every 100 steps, just so we can
+    # get a sense of how the training is progressing.
+    if step == 0 or (step + 1) % 100 == 0:
+        print(f"\n  samples: {', '.join(generate_names(5))}")
+
+    # Take single document (in this case, a name).
+    doc = docs[step % len(docs)]
+
+    # Now:
+    #   1. Tokenize it
+    #   2. Surround it with BOS special token on both sides
+    #
+    # So here, the name "emma" becomes [BOS, e, m, m, a, BOS]
+    # Or, more literally: [26, 4, 12, 12, 0, 26]
+    tokens = [BOS] + [uchars.index(ch) for ch in doc] + [BOS]
+
+    # Each token predicts the one that comes after it.
+    # So we'll make (number_of_tokens - 1) predictions because the last token has no token after it.
+    number_of_predictions = min(context_length, len(tokens) - 1)
+
+    # The forward pass.
+    #
+    #  Go through the name one token at a time. For each token:
+    #   1. Ask the model to score every possible next token (that's what 'scores' contains)
+    #   2. Turn those scores into probabilities (by calling softmax() on them)
+    #   3. Check the probability of the correct next token,
+    #      and record that as this position's loss
+    #
+    # So for "emma": given BOS, predict e. Given e, predict m. And so on.
+    # The model also sees the earlier tokens, through keys and values (i.e., the key value cache).
+    #
+    # Every calculation is recorded along the way (the computation graph),
+    # so that loss.backward() can trace back through it afterward.
+    keys, values = [[] for _ in range(number_of_layers)], [[] for _ in range(number_of_layers)]
+    losses = []
+    for position_id in range(number_of_predictions):
+        token_id, target_id = tokens[position_id], tokens[position_id + 1]
+        scores = gpt(token_id, position_id, keys, values)
+        probabilities = softmax(scores)
+        position_loss = -probabilities[target_id].log()
+        losses.append(position_loss)
+
+    # Finally, average loss over the predictions that were made
+    # This is the end of the so-called "forward pass"
+    loss = (1 / number_of_predictions) * sum(losses)
+
+    # The backward pass (a.k.a, "backpropagation").
+    #
+    # Starting at the loss, walk back through every recorded calculation,
+    # using the chain rule at each step. Afterward, each parameter's .grad
+    # says how the loss would change if you nudged that parameter up a little:
+    #   - A positive grad means that nudging it up makes the loss worse
+    #   - A negative grad means that nudging it up makes the loss better
+    #
+    # This doesn't change any parameters yet. The optimizer will do that next.
+    loss.backward()
+
+    # The optimizer pass using the "Adam optimizer."
+    # This step updates the model parameters based on the corresponding gradients.
+    lr_t = learning_rate * (1 - step / num_steps) # linear learning rate decay
+
+    for i, p in enumerate(params):
+        m[i] = beta1 * m[i] + (1 - beta1) * p.grad
+        v[i] = beta2 * v[i] + (1 - beta2) * p.grad ** 2
+        m_hat = m[i] / (1 - beta1 ** (step + 1))
+        v_hat = v[i] / (1 - beta2 ** (step + 1))
+        p.data -= lr_t * m_hat / (v_hat ** 0.5 + eps_adam)
+        p.grad = 0
+
+    print(f"step {step+1:4d} / {num_steps:4d} | loss {loss.data:.4f}", end='\r')
+
+# Now that we have a trained model, perform a final set of inferences
+# to generate imagined names.
+temperature = 0.5 # Control the "creativity" of generated text
+print("\n--- inference (new, hallucinated names) ---")
+for sample_idx, name in enumerate(generate_names(20, temperature)):
+    print(f"sample {sample_idx+1:2d}: {name}")

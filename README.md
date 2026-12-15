@@ -9,17 +9,21 @@ I still don't fully understand how transformers work, but the fog is slowly clea
 
 ## Setup
 
+No dependencies: just Python 3.10 or newer.
+
+```bash
+python3 microgpt.py
+```
+
+Training takes about two minutes. Sample names print every 100 steps, followed by 20 names at the end.
+
+Optionally, for linting:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-```
-
-## Usage
-
-```bash
-python microgpt.py            # run
-ruff check .                  # lint
+ruff check .
 ```
 
 ## Layout
